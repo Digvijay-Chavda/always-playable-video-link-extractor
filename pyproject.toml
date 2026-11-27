@@ -1,0 +1,27 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "linkextractor"
+version = "0.1.0"
+description = "General-purpose, modular media link extraction engine with validation and quality selection"
+requires-python = ">=3.10"
+dependencies = ["requests>=2.31", "beautifulsoup4>=4.12", "starlette>=0.37", "uvicorn>=0.30"]
+
+[project.optional-dependencies]
+ytdlp = ["yt-dlp"]
+browser = ["playwright"]
+dev = ["pytest"]
+
+[project.scripts]
+linkextractor = "linkextractor.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+linkextractor = ["web/*.html"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

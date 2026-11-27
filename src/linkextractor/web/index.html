@@ -1,0 +1,161 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Link Extractor</title>
+<style>
+:root{--bg:#f6f7f9;--card:#fff;--fg:#14171c;--mut:#5d6675;--line:#dfe3ea;--acc:#2457e6;--ok:#14803c;--warn:#a15c00;--bad:#b42318;--chip:#eef1f6}
+@media (prefers-color-scheme:dark){:root{--bg:#0f1218;--card:#171b23;--fg:#e8ebf0;--mut:#99a3b3;--line:#2a3140;--acc:#6c93ff;--ok:#4cc27a;--warn:#e5a23a;--bad:#ff7b6e;--chip:#222836}}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--fg);font:15px/1.45 system-ui,sans-serif}
+main{max-width:980px;margin:0 auto;padding:20px 16px 60px}
+h1{font-size:20px;margin:0 0 4px}p.sub{color:var(--mut);margin:0 0 16px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:16px;margin-bottom:14px}
+form{display:grid;grid-template-columns:1fr auto auto;gap:8px}
+@media(max-width:640px){form{grid-template-columns:1fr}}
+input[type=url],select{padding:10px 12px;border:1px solid var(--line);border-radius:8px;background:var(--bg);color:var(--fg);font:inherit;min-width:0}
+button{padding:10px 16px;border:0;border-radius:8px;background:var(--acc);color:#fff;font:inherit;font-weight:600;cursor:pointer}
+button.sec{background:var(--chip);color:var(--fg)}button:disabled{opacity:.5;cursor:not-allowed}
+.opts{display:flex;gap:16px;flex-wrap:wrap;margin-top:10px;color:var(--mut);font-size:13px}
+.chips{display:flex;gap:8px;flex-wrap:wrap;margin:6px 0 12px}
+.chips label{cursor:pointer}.chips input{position:absolute;opacity:0}
+.chips span{display:inline-block;padding:7px 14px;border:1px solid var(--line);border-radius:999px;background:var(--chip);font-weight:600}
+.chips input:checked+span{background:var(--acc);color:#fff;border-color:var(--acc)}
+.chips input:disabled+span{opacity:.4;text-decoration:line-through;cursor:not-allowed}
+.chips input:focus-visible+span{outline:2px solid var(--acc);outline-offset:2px}
+.copybox{display:flex;gap:10px;align-items:center;flex-wrap:wrap}
+.copying{flex:1;min-width:220px}.copying b{display:block}.copying code{display:block;word-break:break-all;color:var(--mut);font-size:12px;margin-top:2px}
+.badge{display:inline-block;padding:1px 8px;border-radius:999px;font-size:12px;font-weight:600;background:var(--chip);margin:0 4px 2px 0}
+.ok{color:var(--ok)}.warn{color:var(--warn)}.bad{color:var(--bad)}
+table{width:100%;border-collapse:collapse;font-size:13px}th,td{text-align:left;padding:8px 6px;border-bottom:1px solid var(--line);vertical-align:top}
+th{color:var(--mut);font-weight:600}tr.sel{background:color-mix(in srgb,var(--acc) 10%,transparent)}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:10px}.grid div small{display:block;color:var(--mut)}
+.note{color:var(--mut);font-size:13px;margin:6px 0}.err{color:var(--bad)}
+.tablewrap{overflow-x:auto}
+</style>
+</head>
+<body>
+<main>
+<h1>Always-playable link extractor</h1>
+<p class="sub">Paste a page, embed or media URL. Pick a quality, see exactly which link you are copying.</p>
+
+<div class="card">
+  <form id="f">
+    <input id="url" type="url" required placeholder="https://… page, embed, .mp4, .m3u8 or .mpd" aria-label="Media or page URL" autocomplete="off">
+    <select id="q" aria-label="Preferred quality">
+      <option value="best">Best</option><option value="4K">4K</option><option value="1080p">1080p</option>
+      <option value="720p">720p</option><option value="480p">480p</option><option value="360p">360p</option><option value="worst">Lowest</option>
+    </select>
+    <button id="go" type="submit">Extract</button>
+  </form>
+  <div class="opts">
+    <label><input type="checkbox" id="fast"> Fast (stop at first validated result)</label>
+    <label>Referer <input id="ref" type="url" placeholder="optional" style="padding:2px 6px;width:220px"></label>
+  </div>
+</div>
+
+<div id="out" hidden>
+  <div class="card" id="summary"></div>
+  <div class="card" id="picker">
+    <b>Quality to copy</b>
+    <div class="chips" id="chips" role="radiogroup" aria-label="Quality"></div>
+    <div class="copybox">
+      <div class="copying" aria-live="polite"><b id="cap"></b><code id="capurl"></code><div class="note" id="capnote"></div></div>
+      <button id="copy" type="button">Copy link</button>
+    </div>
+  </div>
+  <div class="card"><b>All links found</b><div class="tablewrap"><table id="tbl"></table></div></div>
+  <div class="card"><b>Extractors run</b><div class="note" id="ex"></div></div>
+</div>
+<div id="msg" class="card err" hidden></div>
+</main>
+<script>
+const $=id=>document.getElementById(id);
+const QS=["best","4K","1080p","720p","480p","360p","worst"];
+let data=null, cur=0;
+try{const s=localStorage.getItem("lx.q"); if(s) $("q").value=s;}catch(e){}
+
+function el(tag,props,...kids){const e=document.createElement(tag);Object.assign(e,props||{});for(const k of kids)e.append(k);return e}
+function fmtExp(x){const e=x.expiration;if(e.expires_at==null)return"unknown";const s=e.expires_in_s;if(s<=0)return"expired";return s>=3600?Math.floor(s/3600)+"h "+Math.floor(s%3600/60)+"m":Math.floor(s/60)+"m"}
+function valText(v){return !v?"not run":v.ok?"✔ playable":"✘ "+v.accessibility}
+function cls(f){return f.drm==="detected"?"bad":(f.validation&&f.validation.ok?"ok":"warn")}
+
+$("f").addEventListener("submit",async ev=>{
+  ev.preventDefault(); $("msg").hidden=true; $("go").disabled=true; $("go").textContent="Extracting…";
+  try{
+    const body={url:$("url").value.trim(),fast:$("fast").checked,headers:$("ref").value?{Referer:$("ref").value}:{}};
+    const r=await fetch("/api/extract",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)});
+    const j=await r.json(); if(!r.ok) throw new Error(j.error||r.statusText);
+    data=j; render();
+  }catch(e){$("out").hidden=true;$("msg").hidden=false;$("msg").textContent="Failed: "+e.message}
+  finally{$("go").disabled=false;$("go").textContent="Extract"}
+});
+$("q").addEventListener("change",()=>{try{localStorage.setItem("lx.q",$("q").value)}catch(e){} if(data) choose($("q").value)});
+
+function render(){
+  $("out").hidden=false;
+  const d=data, sc={success:"ok",partial:"warn"}[d.status]||"bad";
+  const s=$("summary"); s.replaceChildren(
+    el("div",{className:"grid"},
+      stat("Status",d.status.replace("_"," "),sc), stat("Authentication",d.auth), stat("DRM",d.drm.replace("_"," "),d.drm==="detected"?"bad":""),
+      stat("Confidence",(d.confidence*100|0)+"%"), stat("Qualities",d.available_qualities.join(", ")||"–"), stat("Time",d.elapsed_ms+" ms")));
+  if(d.title) s.prepend(el("div",{className:"note"},d.title));
+  d.notes.forEach(n=>s.append(el("div",{className:"note warn"},n)));
+  // chips
+  const chips=$("chips"); chips.replaceChildren();
+  QS.forEach(k=>{
+    const sel=d.selections[k]; const dis=sel.index==null;
+    const lab=el("label"); const inp=el("input",{type:"radio",name:"qc",value:k,disabled:dis});
+    inp.addEventListener("change",()=>choose(k));
+    lab.append(inp,el("span",{},k==="worst"?"Lowest":k==="best"?"Best":k)); chips.append(lab);
+  });
+  // table
+  const t=$("tbl"); t.replaceChildren(el("tr",{},...["","Quality","Format","Playable","Auth","DRM","Expires","Confidence",""].map(h=>el("th",{},h))));
+  d.formats.forEach((f,i)=>{
+    const tr=el("tr",{id:"r"+i});
+    const pick=el("button",{className:"sec",type:"button"},"Use"); pick.onclick=()=>chooseIndex(i,"manual");
+    const cp=el("button",{className:"sec",type:"button"},"Copy"); cp.onclick=()=>doCopy(f.url,cp);
+    const badges=[]; if(!f.playable_alone) badges.push("video-only"); if(f.validation&&f.validation.portable===false) badges.push("needs Referer");
+    if(f.kind==="direct"&&f.validation&&f.validation.seekable===false) badges.push("not seekable");
+    tr.append(el("td",{},pick),
+      el("td",{},el("b",{},f.quality),el("div",{className:"note"},f.quality_source)),
+      el("td",{},f.kind+(f.container?" / "+f.container:""),...badges.map(b=>el("span",{className:"badge"},b))),
+      el("td",{className:cls(f)},valText(f.validation)),
+      el("td",{},f.auth.required),
+      el("td",{className:f.drm==="detected"?"bad":""},f.drm==="detected"?"DRM: "+f.drm_systems.join(","):"none detected"),
+      el("td",{},fmtExp(f)),
+      el("td",{title:f.confidence_reasons.join("\n")},(f.confidence*100|0)+"% "+f.confidence_level),
+      el("td",{},f.drm==="detected"?"":cp));
+    t.append(tr);
+  });
+  $("ex").replaceChildren(...d.extractors.map(r=>el("div",{},`${r.name}: ${r.status}${r.found?" ("+r.found+" found)":""} · ${r.ms} ms ${r.detail?"— "+r.detail:""}`)));
+  $("picker").hidden=!d.formats.length;
+  if(d.formats.length) choose($("q").value);
+}
+function stat(k,v,c){return el("div",{},el("small",{},k),el("b",{className:c||""},v))}
+
+function choose(k){
+  const sel=data.selections[k]; document.querySelectorAll("#chips input").forEach(i=>i.checked=i.value===k);
+  if(sel.index==null){cur=-1;$("cap").textContent="Nothing to copy";$("capurl").textContent="";$("capnote").textContent=sel.reason;$("copy").disabled=true;mark();return}
+  chooseIndex(sel.index,k,sel);
+}
+function chooseIndex(i,k,sel){
+  cur=i; const f=data.formats[i]; sel=sel||{exact:true,reason:"chosen manually"};
+  if(k==="manual") document.querySelectorAll("#chips input").forEach(x=>x.checked=false);
+  $("cap").textContent=`Copying: ${f.quality} · ${f.container||f.kind} · ${f.kind}`+(f.validation&&f.validation.ok?" · ✔ validated":" · not validated");
+  $("capurl").textContent=f.url;
+  const extra=[]; if(f.drm==="detected") extra.push("DRM-protected: link will not play without a licence.");
+  if(f.kind==="dash") extra.push("This is a DASH manifest; the player chooses the quality.");
+  if(f.expiration.expires_at!=null) extra.push("Expires in "+fmtExp(f)+".");
+  $("capnote").textContent=[sel.reason,...extra].join(" ");
+  $("copy").disabled=f.drm==="detected"; mark();
+}
+function mark(){document.querySelectorAll("#tbl tr").forEach(r=>r.classList.toggle("sel",r.id==="r"+cur))}
+async function doCopy(text,btn){
+  try{await navigator.clipboard.writeText(text)}catch(e){const ta=el("textarea",{value:text});document.body.append(ta);ta.select();document.execCommand("copy");ta.remove()}
+  const old=btn.textContent;btn.textContent="Copied ✔";setTimeout(()=>btn.textContent=old,1200);
+}
+$("copy").onclick=()=>{if(cur>=0)doCopy(data.formats[cur].url,$("copy"))};
+</script>
+</body>
+</html>
