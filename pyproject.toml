@@ -7,12 +7,12 @@ name = "linkextractor"
 version = "0.1.0"
 description = "General-purpose, modular media link extraction engine with validation and quality selection"
 requires-python = ">=3.10"
-dependencies = ["requests>=2.31", "beautifulsoup4>=4.12", "starlette>=0.37", "uvicorn>=0.30"]
+dependencies = ["requests>=2.31", "beautifulsoup4>=4.12", "starlette>=0.37", "uvicorn>=0.30", "truststore>=0.9"]
 
 [project.optional-dependencies]
 ytdlp = ["yt-dlp"]
 browser = ["playwright"]
-dev = ["pytest"]
+dev = ["pytest", "httpx2"]
 
 [project.scripts]
 linkextractor = "linkextractor.cli:main"

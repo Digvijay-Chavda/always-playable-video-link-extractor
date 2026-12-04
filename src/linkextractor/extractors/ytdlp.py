@@ -9,6 +9,15 @@ AUTH_RX = re.compile(r"sign in|log ?in|login|private video|members[- ]only|age[-
 DRM_RX = re.compile(r"\bdrm\b|widevine|playready|fairplay|protected by", re.I)
 
 
+EMBED_HOSTS = re.compile(
+    r"^https?://(?:[\w-]+\.)*(?:youtube(?:-nocookie)?\.com/embed|player\.vimeo\.com|dailymotion\.com/embed|"
+    r"fast\.wistia\.(?:net|com)|players\.brightcove\.net|cdn\.jwplayer\.com|content\.jwplatform\.com|"
+    r"streamable\.com/e|play\.vidyard\.com|player\.twitch\.tv|ok\.ru/videoembed|rutube\.ru/play/embed|"
+    r"vk\.com/video_ext|odysee\.com/\$/embed|rumble\.com/embed|bitchute\.com/embed|player\.kaltura|"
+    r"video\.ibm\.com|fast\.wistia|loom\.com/embed|vimeo\.com/video|bilibili\.com/blackboard|tiktok\.com/embed)",
+    re.I)
+
+
 class _Quiet:
     def debug(self, m): pass
     def info(self, m): pass
@@ -26,15 +35,24 @@ class YtdlpExtractor(Extractor):
             import yt_dlp  # noqa: F401
         except ImportError:
             return False
-        return ctx.settings.enable_ytdlp and ctx.depth == 0
+        # top-level URL, or an embedded player on a host yt-dlp has a dedicated extractor for
+        return ctx.settings.enable_ytdlp and (ctx.depth == 0 or bool(EMBED_HOSTS.search(ctx.url)))
 
     def extract(self, ctx: Context) -> list:
         import yt_dlp
         from yt_dlp.utils import DownloadError
 
+        if not ctx.settings.ca_bundle:
+            try:  # yt-dlp does its own TLS: verify against the OS trust store (verification stays on)
+                import truststore
+                truststore.inject_into_ssl()
+            except ImportError:
+                pass
         opts = {"logger": _Quiet(), "quiet": True, "no_warnings": True, "skip_download": True, "noplaylist": True,
                 "socket_timeout": ctx.settings.timeout, "extract_flat": False,
                 "ignoreerrors": False, "allow_unplayable_formats": False}
+        if ctx.settings.ca_bundle:
+            opts["ca_certs"] = ctx.settings.ca_bundle
         if ctx.settings.cookies_file:
             opts["cookiefile"] = ctx.settings.cookies_file
         if ctx.settings.headers:

@@ -62,8 +62,9 @@ class Selection:
 
 def _tier(f) -> int:
     """Lower is better. 1: validated & playable alone, 2: unvalidated & playable alone, 3: rest."""
-    ok = f.validation is not None and f.validation.ok
-    failed = f.validation is not None and not f.validation.ok
+    played = getattr(f, "played_in_browser", False)
+    ok = (f.validation is not None and f.validation.ok) or played
+    failed = f.validation is not None and not f.validation.ok and not played
     if f.drm == "detected":
         return 9
     if f.playable_alone and ok:

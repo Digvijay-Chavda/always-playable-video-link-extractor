@@ -19,7 +19,9 @@ class Settings:
     strategy: str = "exhaustive"        # exhaustive | first_success
     enable_ytdlp: bool = True
     enable_browser: bool = False        # opt-in; headless Chromium inspection
-    browser_wait_s: float = 6.0
+    browser_wait_s: float = 12.0        # max time to let the page's own player start
+    browser_channel: str = ""         # "", "msedge" or "chrome" (uses the installed browser; no download)
     user_agent: str = DEFAULT_UA
     headers: dict = field(default_factory=dict)   # caller-supplied headers (their own session/credentials)
-    cookies_file: str = ""              # Netscape cookie file for the caller's own account (yt-dlp)
+    ca_bundle: str = ""                 # optional PEM path (e.g. corporate root CA); overrides system trust
+    cookies_file: str = ""            # Netscape cookie file for the caller's own account (yt-dlp)

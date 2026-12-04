@@ -1,6 +1,7 @@
 """Orchestrator: inspect -> extract (modular stages) -> expand manifests -> validate -> score."""
 from __future__ import annotations
 
+import re
 import time
 from typing import Optional
 from urllib.parse import urlsplit
@@ -18,6 +19,15 @@ from .manifests import parse_dash, parse_hls
 from .models import ExtractionResult, ExtractorReport, MediaFormat, Status
 from .settings import Settings
 from .validate import validate_all
+
+
+FILTER_RX = re.compile(r"web ?filter|fortiguard|forcepoint|websense|zscaler|sonicwall|palo alto.{0,40}block|"
+                       r"blocked by (?:your )?(?:network|organi[sz]ation|administrator)", re.I)
+
+
+def _is_ok(f) -> bool:
+    """Validated by fetching, or proven by a real browser decoding frames from it."""
+    return bool((f.validation and f.validation.ok) or f.played_in_browser)
 
 
 class Pipeline:
@@ -43,10 +53,23 @@ class Pipeline:
             res.notes.append(page.error)
             res.elapsed_ms = int((time.time() - t0) * 1000)
             return res
+        filtered = page.status in (401, 403, 451) and bool(FILTER_RX.search(page.text[:200_000]))
+        if filtered:
+            # Not the site: a corporate/ISP web filter answered instead. Not a login problem.
+            res.notes.append("The plain HTTP request was blocked by a network web filter (firewall/proxy block "
+                             "page), not by the site. This tool does not evade network controls.")
+            if not self.s.enable_browser:
+                res.status = Status.ERROR
+                res.notes.append("Run from a network that allows this site (or enable browser mode, which loads "
+                                 "the page the way your own browser does).")
+                res.elapsed_ms = int((time.time() - t0) * 1000)
+                return res
         ctx = Context(url=url, settings=self.s, fetcher=self.fetcher, page=page, depth=0)
         ctx.recurse = lambda u, ref: self._recurse(u, ref, 1)
         if page.error:
             res.notes.append(f"page fetch failed: {page.error}")
+        elif filtered:
+            pass
         elif page.status in (401, 403):
             ctx.signal("auth", f"page returned HTTP {page.status}")
         elif page.status and page.status >= 400:
@@ -73,10 +96,12 @@ class Pipeline:
             if rep.found:
                 self._post(formats)
                 if self.s.strategy == "first_success" and any(
-                        f.validation and f.validation.ok and f.drm != "detected" for f in formats):
+                        _is_ok(f) and f.drm != "detected" for f in formats):
                     break
         self._post(formats)
         self._finish(res, formats, ctx, page)
+        if filtered and not res.formats:
+            res.status = Status.ERROR
         res.elapsed_ms = int((time.time() - t0) * 1000)
         return res
 
@@ -88,7 +113,7 @@ class Pipeline:
             return []
         sub.recurse = lambda u, ref: self._recurse(u, ref, depth + 1)
         out = []
-        for ex in (DirectExtractor(), HtmlExtractor()):
+        for ex in (DirectExtractor(), HtmlExtractor(), YtdlpExtractor()):   # yt-dlp only for known embed hosts
             try:
                 if ex.applies(sub):
                     out += ex.extract(sub)
@@ -110,7 +135,8 @@ class Pipeline:
                 if s not in ex.sources:
                     ex.sources.append(s)
             ex.reliability = max(ex.reliability, f.reliability)
-            if not ex.height and f.height:
+            ex.played_in_browser = ex.played_in_browser or f.played_in_browser
+            if f.quality_source == "browser-playback" or (not ex.height and f.height):
                 ex.width, ex.height, ex.quality_source = f.width, f.height, f.quality_source
             for k, v in f.headers.items():
                 ex.headers.setdefault(k, v)
@@ -164,7 +190,7 @@ class Pipeline:
                     headers=dict(f.headers), sources=list(f.sources), reliability=f.reliability,
                     quality_source="manifest" if (v.height or v.width) else "unknown",
                     representation_id=v.rep_id, drm=f.drm, drm_systems=list(f.drm_systems),
-                    note=f.note, expanded=True)
+                    note=f.note, expanded=True, played_in_browser=f.played_in_browser)
                 if f.kind == "dash":
                     nf.note = (nf.note + "; " if nf.note else "") + \
                         "link is the DASH manifest; the player picks the representation"
@@ -172,8 +198,19 @@ class Pipeline:
                     nf.has_video = True
                 if f.expires_at is not None:
                     nf.expires_at, nf.expiry_source = f.expires_at, f.expiry_source
-                if not any(x.key() == nf.key() for x in formats):
+                dup = next((x for x in formats if x.key() == nf.key()), None)
+                if dup is None:
                     formats.append(nf)
+                else:   # the same variant was also observed directly: keep that entry, add the manifest's facts
+                    if not dup.height:
+                        dup.width, dup.height, dup.quality_source = nf.width, nf.height, nf.quality_source
+                    dup.bitrate_kbps = dup.bitrate_kbps or nf.bitrate_kbps
+                    dup.codecs = dup.codecs or nf.codecs
+                    dup.fps = dup.fps or nf.fps
+                    dup.played_in_browser = dup.played_in_browser or nf.played_in_browser
+                    for s in nf.sources:
+                        if s not in dup.sources:
+                            dup.sources.append(s)
 
     def _finish(self, res: ExtractionResult, formats: list, ctx: Context, page) -> None:
         for kind, detail in ctx.signals:
@@ -182,7 +219,9 @@ class Pipeline:
         auth_signals = [d for k, d in ctx.signals if k == "auth"]
         drm_signals = [d for k, d in ctx.signals if k == "drm"]
         for f in formats:
-            if f.auth == "unknown" and f.validation and f.validation.ok:
+            if f.played_in_browser:
+                f.auth, f.auth_detail = "none", "played in a real browser without logging in"
+            elif f.auth == "unknown" and f.validation and f.validation.ok:
                 f.auth, f.auth_detail = "none", "media fetched without credentials"
             elif f.auth == "unknown" and auth_signals and not (f.validation and f.validation.ok):
                 f.auth, f.auth_detail = "likely", auth_signals[0]
@@ -191,7 +230,7 @@ class Pipeline:
         res.formats = formats
         res.drm = ("detected" if any(f.drm == "detected" for f in formats) or drm_signals
                    else "none_detected")
-        ok_formats = [f for f in formats if f.validation and f.validation.ok and f.drm != "detected"]
+        ok_formats = [f for f in formats if _is_ok(f) and f.drm != "detected"]
         if ok_formats:
             res.status = Status.SUCCESS
             res.auth = "none"

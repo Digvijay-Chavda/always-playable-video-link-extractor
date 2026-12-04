@@ -38,7 +38,8 @@ def build_settings(a) -> Settings:
         headers[k.strip()] = v.strip()
     return Settings(allow_private=a.allow_private, validate=not a.no_validate, enable_ytdlp=not a.no_ytdlp,
                     enable_browser=a.browser, strategy="first_success" if a.fast else "exhaustive",
-                    timeout=a.timeout, headers=headers, cookies_file=a.cookies or "")
+                    timeout=a.timeout, headers=headers, cookies_file=a.cookies or "",
+                    browser_channel=a.browser_channel or "", browser_wait_s=a.browser_wait)
 
 
 def main(argv=None) -> int:
@@ -59,6 +60,10 @@ def main(argv=None) -> int:
         p.add_argument("--no-validate", action="store_true")
         p.add_argument("--no-ytdlp", action="store_true")
         p.add_argument("--browser", action="store_true", help="enable headless-browser inspection (needs playwright)")
+        p.add_argument("--browser-channel", choices=["msedge", "chrome"],
+                       help="use the installed Edge/Chrome for --browser (default: auto-detect, no download needed)")
+        p.add_argument("--browser-wait", type=float, default=12.0,
+                       help="max seconds to let the page's own player start (default 12)")
         p.add_argument("--fast", action="store_true", help="stop at the first validated result")
         p.add_argument("--allow-private", action="store_true", help="allow localhost/private-network targets")
         p.add_argument("--timeout", type=float, default=12.0)
@@ -112,6 +117,8 @@ def main(argv=None) -> int:
         for i, f in enumerate(res.formats):
             v = f.validation
             val = "not-run" if v is None else ("OK" if v.ok else f"FAIL({v.accessibility})")
+            if f.played_in_browser:
+                val = "PLAYED" + ("+OK" if v is not None and v.ok else "")
             mark = "*" if sel and sel.index == i else " "
             print(f"{mark}[{i}] {f.quality:>7} {f.kind:<6} {(f.container or '?'):<5} valid={val:<18} "
                   f"auth={f.auth:<8} drm={f.drm:<13} exp={_fmt_exp(f):<8} conf={f.confidence:.2f}({f.confidence_level})")

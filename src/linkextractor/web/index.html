@@ -32,6 +32,8 @@ th{color:var(--mut);font-weight:600}tr.sel{background:color-mix(in srgb,var(--ac
 .grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:10px}.grid div small{display:block;color:var(--mut)}
 .note{color:var(--mut);font-size:13px;margin:6px 0}.err{color:var(--bad)}
 .tablewrap{overflow-x:auto}
+#vid{display:block;width:100%;max-height:70vh;background:#000;border-radius:8px;margin:8px 0}
+.row{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
 </style>
 </head>
 <body>
@@ -61,8 +63,16 @@ th{color:var(--mut);font-weight:600}tr.sel{background:color-mix(in srgb,var(--ac
     <div class="chips" id="chips" role="radiogroup" aria-label="Quality"></div>
     <div class="copybox">
       <div class="copying" aria-live="polite"><b id="cap"></b><code id="capurl"></code><div class="note" id="capnote"></div></div>
+      <button id="play" type="button">▶ Play</button>
       <button id="copy" type="button">Copy link</button>
     </div>
+  </div>
+  <div class="card" id="playercard" hidden>
+    <b>Test player</b>
+    <div class="note" id="pengine"></div>
+    <video id="vid" controls playsinline preload="metadata"></video>
+    <div class="note" id="pstat" aria-live="polite"></div>
+    <div class="row"><button id="pstop" type="button" class="sec">Stop</button></div>
   </div>
   <div class="card"><b>All links found</b><div class="tablewrap"><table id="tbl"></table></div></div>
   <div class="card"><b>Extractors run</b><div class="note" id="ex"></div></div>
@@ -77,8 +87,8 @@ try{const s=localStorage.getItem("lx.q"); if(s) $("q").value=s;}catch(e){}
 
 function el(tag,props,...kids){const e=document.createElement(tag);Object.assign(e,props||{});for(const k of kids)e.append(k);return e}
 function fmtExp(x){const e=x.expiration;if(e.expires_at==null)return"unknown";const s=e.expires_in_s;if(s<=0)return"expired";return s>=3600?Math.floor(s/3600)+"h "+Math.floor(s%3600/60)+"m":Math.floor(s/60)+"m"}
-function valText(v){return !v?"not run":v.ok?"✔ playable":"✘ "+v.accessibility}
-function cls(f){return f.drm==="detected"?"bad":(f.validation&&f.validation.ok?"ok":"warn")}
+function valText(v,f){return f&&f.played_in_browser?"✔ played in browser":!v?"not run":v.ok?"✔ playable":"✘ "+v.accessibility}
+function cls(f){return f.drm==="detected"?"bad":((f.validation&&f.validation.ok)||f.played_in_browser?"ok":"warn")}
 
 $("f").addEventListener("submit",async ev=>{
   ev.preventDefault(); $("msg").hidden=true; $("go").disabled=true; $("go").textContent="Extracting…";
@@ -115,17 +125,19 @@ function render(){
     const tr=el("tr",{id:"r"+i});
     const pick=el("button",{className:"sec",type:"button"},"Use"); pick.onclick=()=>chooseIndex(i,"manual");
     const cp=el("button",{className:"sec",type:"button"},"Copy"); cp.onclick=()=>doCopy(f.url,cp);
+    const pl=el("button",{className:"sec",type:"button"},"▶"); pl.title="Play in test player"; pl.onclick=()=>playFormat(f);
     const badges=[]; if(!f.playable_alone) badges.push("video-only"); if(f.validation&&f.validation.portable===false) badges.push("needs Referer");
     if(f.kind==="direct"&&f.validation&&f.validation.seekable===false) badges.push("not seekable");
+    if(f.played_in_browser) badges.push("▶ played in browser");
     tr.append(el("td",{},pick),
       el("td",{},el("b",{},f.quality),el("div",{className:"note"},f.quality_source)),
       el("td",{},f.kind+(f.container?" / "+f.container:""),...badges.map(b=>el("span",{className:"badge"},b))),
-      el("td",{className:cls(f)},valText(f.validation)),
+      el("td",{className:cls(f)},valText(f.validation,f)),
       el("td",{},f.auth.required),
       el("td",{className:f.drm==="detected"?"bad":""},f.drm==="detected"?"DRM: "+f.drm_systems.join(","):"none detected"),
       el("td",{},fmtExp(f)),
       el("td",{title:f.confidence_reasons.join("\n")},(f.confidence*100|0)+"% "+f.confidence_level),
-      el("td",{},f.drm==="detected"?"":cp));
+      el("td",{className:"row"},...(f.drm==="detected"?[]:[pl,cp])));
     t.append(tr);
   });
   $("ex").replaceChildren(...d.extractors.map(r=>el("div",{},`${r.name}: ${r.status}${r.found?" ("+r.found+" found)":""} · ${r.ms} ms ${r.detail?"— "+r.detail:""}`)));
@@ -136,7 +148,7 @@ function stat(k,v,c){return el("div",{},el("small",{},k),el("b",{className:c||""
 
 function choose(k){
   const sel=data.selections[k]; document.querySelectorAll("#chips input").forEach(i=>i.checked=i.value===k);
-  if(sel.index==null){cur=-1;$("cap").textContent="Nothing to copy";$("capurl").textContent="";$("capnote").textContent=sel.reason;$("copy").disabled=true;mark();return}
+  if(sel.index==null){cur=-1;$("cap").textContent="Nothing to copy";$("capurl").textContent="";$("capnote").textContent=sel.reason;$("copy").disabled=true;$("play").disabled=true;mark();return}
   chooseIndex(sel.index,k,sel);
 }
 function chooseIndex(i,k,sel){
@@ -148,7 +160,7 @@ function chooseIndex(i,k,sel){
   if(f.kind==="dash") extra.push("This is a DASH manifest; the player chooses the quality.");
   if(f.expiration.expires_at!=null) extra.push("Expires in "+fmtExp(f)+".");
   $("capnote").textContent=[sel.reason,...extra].join(" ");
-  $("copy").disabled=f.drm==="detected"; mark();
+  $("copy").disabled=f.drm==="detected"; $("play").disabled=f.drm==="detected"; mark();
 }
 function mark(){document.querySelectorAll("#tbl tr").forEach(r=>r.classList.toggle("sel",r.id==="r"+cur))}
 async function doCopy(text,btn){
@@ -156,6 +168,48 @@ async function doCopy(text,btn){
   const old=btn.textContent;btn.textContent="Copied ✔";setTimeout(()=>btn.textContent=old,1200);
 }
 $("copy").onclick=()=>{if(cur>=0)doCopy(data.formats[cur].url,$("copy"))};
+$("play").onclick=()=>{if(cur>=0)playFormat(data.formats[cur])};
+$("pstop").onclick=()=>stopPlayer(true);
+
+// ---- Test player: native <video> first; hls.js / dash.js are loaded on demand only when the browser lacks support.
+// Browsers cannot set Referer/Cookie on media requests, so links flagged "needs Referer" may fail here by design.
+const LIBS={hls:"https://cdn.jsdelivr.net/npm/hls.js@1.5.17/dist/hls.min.js",dash:"https://cdn.jsdelivr.net/npm/dashjs@4.7.4/dist/dash.all.min.js"};
+const MEDIA_ERR={1:"aborted",2:"network error",3:"decode error (codec not supported?)",4:"source not supported or not reachable"};
+let hlsI=null,dashI=null;
+function loadScript(src){return new Promise((ok,no)=>{const s=document.createElement("script");s.src=src;s.onload=ok;s.onerror=()=>no(new Error("could not load player library (CDN blocked on this network?)"));document.head.append(s)})}
+function stopPlayer(hide){
+  if(hlsI){hlsI.destroy();hlsI=null} if(dashI){dashI.reset();dashI=null}
+  const v=$("vid"); v.pause(); v.removeAttribute("src"); v.load();
+  if(hide) $("playercard").hidden=true;
+}
+async function playFormat(f){
+  const v=$("vid"), st=t=>$("pstat").textContent=t, eng=t=>$("pengine").textContent=t;
+  $("playercard").hidden=false; stopPlayer(false); $("playercard").scrollIntoView({behavior:"smooth",block:"nearest"});
+  if(!/^https?:\/\//i.test(f.url)){st("Refusing to play a non-http(s) link.");return}
+  if(f.drm==="detected"){st("DRM-protected: not played.");return}
+  const warn=f.validation&&f.validation.portable===false?" Note: this link needs its page's Referer; browsers can't send it, so playback may fail here.":"";
+  eng(`${f.quality} · ${f.kind}${f.container?" / "+f.container:""}`); st("Loading…"+warn);
+  v.onloadedmetadata=()=>st(`Loaded: ${v.videoWidth?v.videoWidth+"×"+v.videoHeight+", ":""}${isFinite(v.duration)?Math.round(v.duration)+" s":"live/unknown length"}.`+warn);
+  v.onplaying=()=>st("✔ Playing."+(v.videoWidth?` ${v.videoWidth}×${v.videoHeight}.`:"")+warn);
+  v.onwaiting=()=>st("Buffering…"); v.onerror=()=>st("✘ "+(MEDIA_ERR[v.error&&v.error.code]||"playback error")+"."+warn);
+  const start=()=>v.play().catch(()=>st("Press play (the browser blocked autoplay)."+warn));
+  try{
+    if(f.kind==="hls"){
+      if(v.canPlayType("application/vnd.apple.mpegurl")){eng($("pengine").textContent+" · native HLS"); v.src=f.url; start()}
+      else{
+        await loadScript(LIBS.hls);
+        if(!window.Hls||!Hls.isSupported()) throw new Error("this browser can't play HLS");
+        eng($("pengine").textContent+" · hls.js"); hlsI=new Hls(); hlsI.loadSource(f.url); hlsI.attachMedia(v);
+        hlsI.on(Hls.Events.ERROR,(_,d)=>{if(d.fatal) st("✘ HLS "+d.type+": "+d.details+(d.type==="networkError"?" (often the host sends no CORS headers; hls.js needs them, native players don't)":"")+".")});
+        start();
+      }
+    }else if(f.kind==="dash"){
+      await loadScript(LIBS.dash);
+      eng($("pengine").textContent+" · dash.js"); dashI=dashjs.MediaPlayer().create(); dashI.initialize(v,f.url,true);
+      dashI.on("error",e=>st("✘ DASH error: "+((e.error&&e.error.message)||"playback failed")+"."));
+    }else{ eng($("pengine").textContent+" · native"); v.src=f.url; start() }
+  }catch(e){st("✘ "+e.message)}
+}
 </script>
 </body>
 </html>

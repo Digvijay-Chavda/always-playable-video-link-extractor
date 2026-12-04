@@ -35,6 +35,17 @@ MPD_DRM = MPD.replace('<AdaptationSet mimeType="video/mp4">',
     '<AdaptationSet mimeType="video/mp4"><ContentProtection schemeIdUri="urn:uuid:EDEF8BA9-79D6-4ACE-A3C8-27DCD51D21ED"/>')
 
 
+def pack(js: str) -> str:
+    """Minimal Dean Edwards p.a.c.k.e.r. so we can test the unpacker against real packed output."""
+    import re
+    from linkextractor.extractors.decode import _to_base
+    words = list(dict.fromkeys(re.findall(r"\b\w+\b", js)))
+    table = {w: _to_base(i, 62) for i, w in enumerate(words)}
+    payload = re.sub(r"\b\w+\b", lambda m: table[m.group(0)], js).replace("\\", "\\\\").replace("'", "\\'")
+    return ("eval(function(p,a,c,k,e,d){while(c--)if(k[c])p=p.replace(new RegExp('\\\\b'+c.toString(a)+'\\\\b','g'),k[c]);"
+            f"return p}}('{payload}',62,{len(words)},'{'|'.join(words)}'.split('|'),0,{{}}))")
+
+
 class Handler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
 
@@ -126,6 +137,55 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(200, f'<html><video src="{base}/v/private.mp4"></video></html>'.encode())
         if p == "/page/fake":
             return self._send(200, f'<html><video src="{base}/v/fake.mp4"></video></html>'.encode())
+        if p == "/page/jwplayer":
+            html = ('<html><script>jwplayer("p").setup({sources:[{file:"/v/720.mp4",label:"720p"},'
+                    '{file:"/v/480.mp4",label:"480"}]});</script></html>')
+            return self._send(200, html.encode())
+        if p == "/page/packed":
+            return self._send(200, f"<html><script>{pack(f'var cfg={{file:\"{base}/hls/master.m3u8\"}};')}</script></html>".encode())
+        if p == "/page/atob":
+            import base64
+            b = base64.b64encode(f"{base}/dash/manifest.mpd".encode()).decode()
+            return self._send(200, f'<html><script>var u=atob("{b}");</script></html>'.encode())
+        if p == "/page/datasrc":
+            html = ("<html><div data-setup='{\"sources\":[{\"src\":\"/hls/master.m3u8\"}]}'></div>"
+                    "<div data-video=\"/v/clip.webm\"></div></html>")
+            return self._send(200, html.encode())
+        if p == "/page/oembed":
+            return self._send(200, (f'<html><head><link rel="alternate" type="application/json+oembed" '
+                                    f'href="/oembed.json"></head></html>').encode())
+        if p == "/oembed.json":
+            d = {"type": "video", "title": "Oembed clip", "html": f'<iframe src="{base}/player/embed"></iframe>'}
+            return self._send(200, json.dumps(d).encode(), "application/json")
+        if p == "/page/filtered":
+            return self._send(403, (b"<html><head><title>Web Filter Violation</title></head><body>"
+                                    b"<h1>FortiGuard Intrusion Prevention - Access Blocked</h1></body></html>"))
+        # --- pages that need a real browser: the link only exists after JavaScript runs ---
+        if p == "/page/spa":
+            html = """<html><body><script>
+            fetch('/api/video').then(r => r.json()).then(j => fetch(j.stream));
+            </script></body></html>"""
+            return self._send(200, html.encode())
+        if p == "/api/video":
+            return self._send(200, json.dumps({"stream": f"{base}/stream/abc"}).encode(), "application/json")
+        if p == "/stream/abc":   # extension-less HLS manifest served as text/plain
+            absolute = MASTER.replace("\n3", "\n/hls/3").replace("\n7", "\n/hls/7").replace("\n1", "\n/hls/1") \
+                             .replace("\n2", "\n/hls/2")
+            return self._send(200, absolute.encode(), "text/plain")
+        if p == "/page/play":
+            html = """<html><body><video id="v" muted playsinline></video><script>
+            fetch('/hls/master.m3u8');
+            const c = document.createElement('canvas'); c.width = 320; c.height = 180;
+            const x = c.getContext('2d'); let n = 0;
+            const iv = setInterval(() => { x.fillStyle = 'hsl(' + (n++ * 9 % 360) + ',80%,50%)'; x.fillRect(0, 0, 320, 180); }, 40);
+            const rec = new MediaRecorder(c.captureStream(25), {mimeType: 'video/webm'});
+            const parts = []; rec.ondataavailable = e => parts.push(e.data);
+            rec.onstop = () => { clearInterval(iv);
+              const v = document.getElementById('v'); v.loop = true;
+              v.src = URL.createObjectURL(new Blob(parts, {type: 'video/webm'})); v.play(); };
+            rec.start(); setTimeout(() => rec.stop(), 1500);
+            </script></body></html>"""
+            return self._send(200, html.encode())
         if p == "/redirect":
             return self._send(302, b"", "text/plain", {"Location": "/v/720.mp4"})
         return self._send(404, b"not found", "text/plain")

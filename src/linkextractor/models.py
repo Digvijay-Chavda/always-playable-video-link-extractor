@@ -68,6 +68,7 @@ class MediaFormat:
     validation: Optional[Validation] = None
     confidence: float = 0.0
     confidence_reasons: list = field(default_factory=list)
+    played_in_browser: bool = False      # a real browser actually decoded frames from this link
     reliability: float = 0.5             # base reliability from the extractor (internal)
     expanded: bool = False               # manifest already expanded (internal)
 
@@ -109,6 +110,7 @@ class MediaFormat:
                                  for k, val in self.headers.items()
                                  if k.lower() in ("referer", "origin") or k.lower() in SENSITIVE_HEADERS},
             "sources": self.sources,
+            "played_in_browser": self.played_in_browser,
             "note": self.note,
             "drm": self.drm, "drm_systems": self.drm_systems,
             "auth": {"required": self.auth, "detail": self.auth_detail},

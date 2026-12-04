@@ -28,6 +28,10 @@ def score(f: MediaFormat) -> None:
     else:
         c *= 0.1
         why.append("x0.1 failed validation")
+    if f.played_in_browser:
+        # Strongest evidence there is: a real browser decoded frames from this link without a login.
+        c = max(c, 0.6) + 0.15
+        why.append("+0.15 played in a real browser (frames decoded)")
     if f.rung is None:
         c -= 0.05
         why.append("-0.05 quality unknown")

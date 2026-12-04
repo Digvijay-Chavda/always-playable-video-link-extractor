@@ -10,15 +10,24 @@ from bs4 import BeautifulSoup, XMLParsedAsHTMLWarning
 
 warnings.filterwarnings("ignore", category=XMLParsedAsHTMLWarning)
 
+from . import decode
 from .base import Context, Extractor, kind_of, quality_hint, MEDIA_EXT
 
 SCAN_RX = re.compile(
     r"https?://[^\s\"'<>\\)]+?\.(?:mp4|webm|m3u8|mpd|mov|m4v|mkv)(?:\?[^\s\"'<>\\)]*)?", re.I)
+# Player configs: jwplayer({file:"..",label:"720p"}), video.js sources, {"hlsUrl":".."}, src = '..' ...
+CONFIG_RX = re.compile(
+    r"""["']?(?:file|src|sources?|hls(?:_?url)?|dash(?:_?url)?|video(?:_?url)?|stream(?:_?url)?|mp4|m3u8|mpd|"""
+    r"""content_?url|playlist|manifest|url|link)["']?\s*[:=]\s*["']"""
+    r"""((?:https?:)?//[^"'\s<>]+|/[^"'\s<>]+|[^"'\s<>:]+?\.(?:mp4|webm|m3u8|mpd|mov|m4v)(?:\?[^"'\s<>]*)?)["']"""
+    r"""(?:\s*,\s*["']?(?:label|title|res|quality|height|size)["']?\s*:\s*["']?([^"',}\s]+))?""", re.I)
+MEDIAISH = re.compile(r"\.(?:mp4|webm|m3u8|mpd|mov|m4v)(?:[?#]|$)", re.I)
 
 
 class HtmlExtractor(Extractor):
     """Generic HTML inspection: <video>/<source>, OpenGraph/Twitter tags, JSON-LD VideoObject,
-    <link rel=alternate>, embedded players (iframes), and absolute media URLs inside scripts."""
+    <link rel=alternate>, oEmbed, data-* attributes, player configs (also inside packed/base64 scripts),
+    absolute media URLs in scripts, and embedded players (iframes, followed recursively)."""
     name = "html"
     reliability = 0.6
 
@@ -31,7 +40,7 @@ class HtmlExtractor(Extractor):
         page = ctx.page
         html = page.text
         base = page.url
-        soup = BeautifulSoup(html, "lxml")
+        soup = BeautifulSoup(html, "html.parser")   # stdlib parser: no lxml dependency
         found = {}   # url -> format
 
         hdrs = {"Referer": base}
@@ -59,6 +68,14 @@ class HtmlExtractor(Extractor):
                 f.reliability = reliability
             found[url] = f
 
+        def scan_blob(blob, how):
+            for u in SCAN_RX.findall(blob):
+                add(u.rstrip(".,;"), how, reliability=0.4)
+            for m in CONFIG_RX.finditer(blob):
+                label = m.group(2) or ""
+                h = _int(label) or quality_hint(label)[1]
+                add(m.group(1).rstrip(".,;"), "player config", reliability=0.5, height=h)
+
         if soup.title and soup.title.string:
             ctx.signal("title", soup.title.string.strip()[:200])
         og = soup.find("meta", property="og:title")
@@ -69,9 +86,9 @@ class HtmlExtractor(Extractor):
         for vid in soup.find_all(["video", "audio"]):
             vw, vh = _int(vid.get("width")), _int(vid.get("height"))
             sources = [vid] + vid.find_all("source")
-            n_src = sum(1 for s in sources if s.get("src"))
+            n_src = sum(1 for s in sources if s.get("src") or s.get("data-src"))
             for s in sources:
-                src = s.get("src")
+                src = s.get("src") or s.get("data-src")
                 if not src:
                     continue
                 w = h = None
@@ -122,28 +139,70 @@ class HtmlExtractor(Extractor):
                             add(u, "JSON-LD VideoObject", reliability=0.7,
                                 width=_int(node.get("width")), height=_int(node.get("height")))
 
-        # absolute media URLs in scripts / raw markup
-        blob = html.replace("\\/", "/").replace("\\u0026", "&").replace("&amp;", "&")
-        for u in SCAN_RX.findall(blob):
-            add(u.rstrip(".,;"), "script/markup scan", reliability=0.4)
+        # data-* attributes (lazy players, video.js data-setup, custom players) and plain file links
+        for tag in soup.find_all(True):
+            if tag.name in ("script", "style", "img", "iframe", "meta", "link", "video", "source", "audio"):
+                continue
+            if tag.name == "a" and MEDIAISH.search(tag.get("href") or ""):
+                add(tag["href"], "file link", reliability=0.45)
+            for attr, val in tag.attrs.items():
+                if not (attr.startswith("data-") and isinstance(val, str)) or len(val) > 50_000:
+                    continue
+                v = val.strip()
+                if MEDIAISH.search(v) and len(v) < 2048 and not re.search(r"[\s{]", v):
+                    add(v, f"{attr} attribute", reliability=0.5)
+                elif "http" in v or ".m3u8" in v or ".mp4" in v or ".mpd" in v:
+                    scan_blob(decode.unescape(v), f"{attr} attribute")
+
+        # scripts / raw markup, including packed (p.a.c.k.e.r.) and base64 (atob) payloads
+        for blob in decode.expand(html):
+            scan_blob(blob, "script/markup scan")
 
         out = list(found.values())
 
-        # embedded players
+        # embedded players: iframes, plus the iframe an oEmbed endpoint advertises
         if ctx.recurse and ctx.depth < ctx.settings.max_depth:
-            seen = 0
-            for fr in soup.find_all("iframe", src=True):
-                src = urljoin(base, fr["src"])
-                if urlsplit(src).scheme not in ("http", "https") or src == base:
+            cands = []
+            for fr in soup.find_all("iframe"):
+                s = fr.get("src") or fr.get("data-src") or fr.get("data-lazy-src")
+                if s:
+                    cands.append(s)
+            cands += self._oembed_embeds(ctx, soup, base)
+            seen_src = set()
+            for s in cands:
+                src = urljoin(base, s)
+                if urlsplit(src).scheme not in ("http", "https") or src == base or src in seen_src:
                     continue
-                seen += 1
-                if seen > ctx.settings.max_iframes:
+                seen_src.add(src)
+                if len(seen_src) > ctx.settings.max_iframes:
                     break
                 for f in ctx.recurse(src, base):
                     f.note = (f.note + " " if f.note else "") + f"inside embedded player {urlsplit(src).netloc}"
                     f.reliability = min(f.reliability, 0.55)
                     out.append(f)
         return out
+
+    def _oembed_embeds(self, ctx: Context, soup, base: str) -> list:
+        """oEmbed discovery: <link rel=alternate type=application/json+oembed> -> JSON -> iframe src."""
+        out = []
+        for l in soup.find_all("link", href=True):
+            t = (l.get("type") or "").lower()
+            if "oembed" not in t or "json" not in t:
+                continue
+            r = ctx.fetcher.get(urljoin(base, l["href"]), max_bytes=200_000)
+            if r.status != 200:
+                continue
+            try:
+                data = json.loads(r.text)
+            except ValueError:
+                continue
+            if data.get("title"):
+                ctx.signal("title", str(data["title"])[:200])
+            if data.get("html"):
+                fr = BeautifulSoup(str(data["html"]), "html.parser").find("iframe")
+                if fr and fr.get("src"):
+                    out.append(fr["src"])
+        return out[:2]
 
 
 def _int(v):

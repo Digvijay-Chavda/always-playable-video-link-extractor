@@ -1,12 +1,19 @@
 """HTTP fetching with SSRF checks on every redirect hop and bounded reads."""
 from __future__ import annotations
 
+import ssl
 import time
 from dataclasses import dataclass, field
 from typing import Optional
 from urllib.parse import urljoin
 
 import requests
+from requests.adapters import HTTPAdapter
+
+try:
+    import truststore
+except ImportError:  # falls back to certifi's bundle
+    truststore = None
 
 from .safety import Blocked, check_url
 from .settings import Settings
@@ -38,10 +45,35 @@ class Fetched:
         return self.body.decode(enc, errors="replace")
 
 
+class _SystemTrustAdapter(HTTPAdapter):
+    """Verify TLS against the OS trust store (Windows/macOS), not just certifi's bundle.
+
+    Fixes "unable to get local issuer certificate" behind corporate proxies / antivirus HTTPS
+    scanning and on servers that omit intermediate certs. Verification stays ON.
+    """
+
+    def __init__(self, *a, **kw):
+        self._ctx = truststore.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+        super().__init__(*a, **kw)
+
+    def init_poolmanager(self, *a, **kw):
+        kw["ssl_context"] = self._ctx
+        super().init_poolmanager(*a, **kw)
+
+    def proxy_manager_for(self, *a, **kw):
+        kw["ssl_context"] = self._ctx
+        return super().proxy_manager_for(*a, **kw)
+
+
 class Fetcher:
     def __init__(self, settings: Settings):
         self.s = settings
         self.session = requests.Session()
+        if settings.ca_bundle:
+            self.session.verify = settings.ca_bundle
+        elif truststore is not None:
+            adapter = _SystemTrustAdapter()
+            self.session.mount("https://", adapter)
 
     def _headers(self, extra: Optional[dict], use_settings: bool = True) -> dict:
         h = {"User-Agent": self.s.user_agent, "Accept": "*/*"}
